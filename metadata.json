@@ -1,0 +1,6 @@
+{
+  "name": "Balai Pelestarian",
+  "description": "Platform berbagi dan pengarsipan video budaya dengan metadata kaya, pengenalan wajah adaptif, penanda waktu otomatis, pencarian semantik, dan sinkronisasi API.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
