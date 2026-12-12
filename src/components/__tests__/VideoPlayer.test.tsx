@@ -179,6 +179,104 @@ describe('VideoPlayer', () => {
     expect(overlay2).toHaveAttribute('data-fullscreen-mode', 'portrait-letterbox');
     expect(overlay2).toHaveAttribute('data-rotation', '0');
   });
+
+  it('switches cleanly between Server Utama (native video) and Filemoon/DoodStream/Vidara/Streamtape hardened iframes', async () => {
+    const user = userEvent.setup();
+    const hybridVideo = {
+      ...sampleVideo,
+      videoUrl: '/api/media/vid-gamelan-1984.mp4',
+      sources: [
+        {
+          id: 'src-filemoon-1',
+          provider: 'filemoon' as const,
+          label: 'Filemoon',
+          playbackType: 'iframe' as const,
+          url: 'https://filemoon.sx/e/tnklyibwwpsh',
+          fileCode: 'tnklyibwwpsh',
+          qualityLabel: 'Embed',
+          addedAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          id: 'src-dood-1',
+          provider: 'doodstream' as const,
+          label: 'DoodStream',
+          playbackType: 'iframe' as const,
+          url: 'https://doodstream.com/e/dood9988',
+          fileCode: 'dood9988',
+          qualityLabel: 'Embed',
+          addedAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          id: 'src-vidara-1',
+          provider: 'vidara' as const,
+          label: 'Vidara',
+          playbackType: 'iframe' as const,
+          url: 'https://vidara.to/e/AbC123xY',
+          fileCode: 'AbC123xY',
+          qualityLabel: 'Embed',
+          addedAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          id: 'src-streamtape-1',
+          provider: 'streamtape' as const,
+          label: 'Streamtape',
+          playbackType: 'iframe' as const,
+          url: 'https://streamtape.com/e/l4K3pBlRKAC7g2M',
+          fileCode: 'l4K3pBlRKAC7g2M',
+          qualityLabel: 'Embed',
+          addedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    };
+
+    const { container } = render(
+      <VideoPlayer
+        video={hybridVideo}
+        currentTimeSec={0}
+        onTimeChange={vi.fn()}
+        selectedFaceId={null}
+        onSelectFace={vi.fn()}
+      />
+    );
+
+    // Starts on Server Utama (native HTML5 <video>)
+    expect(screen.getByTestId('video-source-switcher')).toBeInTheDocument();
+    expect(container.querySelector('video')).toBeTruthy();
+    expect(screen.queryByTestId('external-source-iframe')).not.toBeInTheDocument();
+
+    // Switch to Filemoon -> renders sandboxed iframe without allow-popups or allow-top-navigation
+    await user.click(screen.getByRole('button', { name: /Filemoon/i }));
+    const fmIframe = screen.getByTestId('external-source-iframe');
+    expect(fmIframe).toHaveAttribute('src', 'https://filemoon.sx/e/tnklyibwwpsh');
+    expect(fmIframe).toHaveAttribute('referrerpolicy', 'no-referrer');
+    const sandboxAttr = fmIframe.getAttribute('sandbox') ?? '';
+    expect(sandboxAttr).toContain('allow-scripts');
+    expect(sandboxAttr).not.toContain('allow-popups');
+    expect(sandboxAttr).not.toContain('allow-top-navigation');
+    expect(screen.getByTestId('external-source-notice')).toBeInTheDocument();
+
+    // Switch to DoodStream
+    await user.click(screen.getByRole('button', { name: /DoodStream/i }));
+    expect(screen.getByTestId('external-source-iframe')).toHaveAttribute(
+      'src',
+      'https://doodstream.com/e/dood9988'
+    );
+
+    // Switch to Vidara
+    await user.click(screen.getByRole('button', { name: /Vidara/i }));
+    const vdIframe = screen.getByTestId('external-source-iframe');
+    expect(vdIframe).toHaveAttribute('src', 'https://vidara.to/e/AbC123xY');
+    expect(vdIframe.getAttribute('sandbox') ?? '').not.toContain('allow-popups');
+
+    // Switch to Streamtape
+    await user.click(screen.getByRole('button', { name: /Streamtape/i }));
+    const stIframe = screen.getByTestId('external-source-iframe');
+    expect(stIframe).toHaveAttribute('src', 'https://streamtape.com/e/l4K3pBlRKAC7g2M');
+    expect(stIframe.getAttribute('sandbox') ?? '').not.toContain('allow-top-navigation');
+
+    // Click Kembali ke Server Utama -> restores native <video>
+    await user.click(screen.getByTestId('back-to-primary-source-btn'));
+    expect(screen.queryByTestId('external-source-iframe')).not.toBeInTheDocument();
+    expect(container.querySelector('video')).toBeTruthy();
+  });
 });
-
-

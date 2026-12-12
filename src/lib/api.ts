@@ -11,6 +11,7 @@ import type {
   FaceModelState,
   FaceTrainingEvent,
   PersonProfile,
+  ProviderIntegrationsStatus,
   PublicContributorAccount,
   ReactionType,
   SemanticSearchHit,
@@ -24,11 +25,15 @@ import type {
   VideoIssueReport,
   VideoItem,
   VideoOrientation,
+  VideoSourceMirror,
+  VideoSourceProvider,
 } from '../types/archive';
+import { getFirebaseIdToken, logOutFirebase } from './firebase';
 
 export interface BootstrapResponse extends ArchiveState {
   timestampTemplates: TimestampTemplate[];
   auth: AuthStatusResponse;
+  providerStatus?: ProviderIntegrationsStatus;
 }
 
 export interface AuthActionResponse {
@@ -58,28 +63,55 @@ export async function requestJson<T>(
 
   try {
     const { timeoutMs: _ignored, ...fetchOptions } = options ?? {};
-    const authHeaders: Record<string, string> = inMemoryAuthToken
-      ? { Authorization: `Bearer ${inMemoryAuthToken}` }
+    const resolvedToken = inMemoryAuthToken || (await getFirebaseIdToken());
+    const authHeaders: Record<string, string> = resolvedToken
+      ? { Authorization: `Bearer ${resolvedToken}` }
       : {};
     const res = await fetch(url, {
+      cache: 'no-store',
+      credentials: 'include',
       ...fetchOptions,
       signal: fetchOptions.signal ?? controller.signal,
       headers: {
         'Content-Type': 'application/json',
+        'X-Requested-With': 'BalaiPelestarian',
         ...authHeaders,
         ...(fetchOptions.headers ?? {}),
       },
     });
-    const data = await res.json().catch(() => ({}));
+    let data: Record<string, unknown> | null = null;
+    let jsonParseFailed = false;
+    try {
+      const parsed = await res.json();
+      if (parsed && typeof parsed === 'object') {
+        data = parsed as Record<string, unknown>;
+      } else {
+        jsonParseFailed = true;
+      }
+    } catch {
+      jsonParseFailed = true;
+    }
+
     if (!res.ok) {
-      const err = new Error(data.error || `Permintaan gagal (${res.status})`) as Error & {
+      const err = new Error(
+        (typeof data?.error === 'string' && data.error) || `Permintaan gagal (${res.status})`
+      ) as Error & {
         fallbackHits?: SemanticSearchHit[];
         status?: number;
       };
       err.status = res.status;
-      if (data.fallbackHits) err.fallbackHits = data.fallbackHits;
+      if (Array.isArray(data?.fallbackHits)) {
+        err.fallbackHits = data.fallbackHits as SemanticSearchHit[];
+      }
       throw err;
     }
+
+    if (jsonParseFailed || !data) {
+      throw new Error(
+        'Respons server tidak valid (bukan JSON). Muat ulang halaman atau coba kembali.'
+      );
+    }
+
     return data as T;
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
@@ -135,8 +167,30 @@ export const archiveApi = {
     return res;
   },
 
+  syncFirebaseAuth: async (idToken?: string) => {
+    const token = idToken ?? (await getFirebaseIdToken());
+    if (!token) {
+      throw new Error('Sesi Google tidak ditemukan. Silakan masuk kembali dengan Google.');
+    }
+    setAuthToken(null);
+    return requestJson<{ user: AuthSessionUser; auth: AuthStatusResponse }>(
+      '/api/auth/firebase-sync',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+  },
+
   logout: async () => {
     setAuthToken(null);
+    try {
+      await logOutFirebase();
+    } catch {
+      // Ignore when no Firebase Auth session is active
+    }
     return requestJson<{ user: AuthSessionUser; auth: AuthStatusResponse }>('/api/auth/logout', {
       method: 'POST',
     });
@@ -154,6 +208,29 @@ export const archiveApi = {
       body: JSON.stringify(payload),
     }),
 
+  uploadMediaFile: async (file: File) => {
+    const headers: Record<string, string> = {
+      'Content-Type': file.type || 'application/octet-stream',
+      'X-File-Name': file.name,
+      'X-Requested-With': 'BalaiPelestarian',
+    };
+    const resolvedToken = inMemoryAuthToken || (await getFirebaseIdToken());
+    if (resolvedToken) {
+      headers.Authorization = `Bearer ${resolvedToken}`;
+    }
+    const res = await fetch('/api/media/upload', {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: file,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Gagal mengunggah berkas video (${res.status})`);
+    }
+    return data as { videoUrl: string; fileName: string; sizeBytes: number };
+  },
+
   uploadVideo: (payload: {
     title: string;
     description: string;
@@ -164,6 +241,13 @@ export const archiveApi = {
     eventDate?: string;
     durationSec: number;
     thumbnailUrl?: string;
+    videoUrl?: string;
+    sources?: Array<{
+      provider: Exclude<VideoSourceProvider, 'local'>;
+      url: string;
+      label?: string;
+      qualityLabel?: string;
+    }>;
     customThumbnailUrl?: string;
     videoFrameTimeSec?: number;
     videoFrameThumbnailUrl?: string;
@@ -234,6 +318,47 @@ export const archiveApi = {
 
   getVideoDownloadUrl: (videoId: string) =>
     `/api/videos/${encodeURIComponent(videoId)}/download`,
+
+  getProviderStatus: () =>
+    requestJson<{ providerStatus: ProviderIntegrationsStatus }>('/api/providers/status'),
+
+  getVideoSources: (videoId: string) =>
+    requestJson<{ videoId: string; videoUrl: string | null; sources: VideoSourceMirror[] }>(
+      `/api/videos/${encodeURIComponent(videoId)}/sources`
+    ),
+
+  addVideoSource: (
+    videoId: string,
+    payload: {
+      provider: Exclude<VideoSourceProvider, 'local'>;
+      input: string;
+      label?: string;
+      qualityLabel?: string;
+    }
+  ) =>
+    requestJson<{ source: VideoSourceMirror; video: VideoItem }>(
+      `/api/videos/${encodeURIComponent(videoId)}/sources`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  deleteVideoSource: (videoId: string, sourceId: string) =>
+    requestJson<{ video: VideoItem }>(
+      `/api/videos/${encodeURIComponent(videoId)}/sources/${encodeURIComponent(sourceId)}`,
+      { method: 'DELETE' }
+    ),
+
+  pushVideoSource: (
+    videoId: string,
+    payload: {
+      provider: 'doodstream' | 'filemoon' | 'vidara' | 'streamtape';
+      label?: string;
+      qualityLabel?: string;
+    }
+  ) =>
+    requestJson<{ source: VideoSourceMirror; video: VideoItem }>(
+      `/api/videos/${encodeURIComponent(videoId)}/sources/push`,
+      { method: 'POST', timeoutMs: 120000, body: JSON.stringify(payload) }
+    ),
 
   addComment: (videoId: string, payload: { author: string; text: string; timestampRefSec?: number }) =>
     requestJson<{ comment: CommentItem; video: VideoItem }>(

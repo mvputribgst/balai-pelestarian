@@ -1,5 +1,6 @@
 import type { TimestampChapter, VideoIssueReason, VideoItem } from '../types/archive';
 import { formatDuration, parseTimestampInput } from './validation';
+import { mapArchiveSecToMediaSec } from './videoPlayback';
 
 export const REPLAY_HEATMAP_BUCKETS = 16;
 export const STORYBOARD_FRAME_COUNT = 8;
@@ -344,7 +345,8 @@ export function sanitizeDownloadFilename(baseName: string, extension: string): s
 export async function extractVideoFrameDataUrl(
   videoUrl: string,
   timeSec: number,
-  maxWidth: number = 480
+  maxWidth: number = 480,
+  archiveDurationSec?: number
 ): Promise<string | null> {
   if (typeof document === 'undefined' || !videoUrl) return null;
 
@@ -366,14 +368,14 @@ export async function extractVideoFrameDataUrl(
       resolve(result);
     };
 
-    const timer = window.setTimeout(() => finish(null), 4000);
+    const timer = window.setTimeout(() => finish(null), 5000);
 
     videoEl.onerror = () => finish(null);
     videoEl.onloadedmetadata = () => {
-      const target = Math.max(
-        0,
-        Math.min(Math.max(0, (videoEl.duration || timeSec) - 0.1), timeSec)
-      );
+      const target =
+        typeof archiveDurationSec === 'number' && archiveDurationSec > 0
+          ? mapArchiveSecToMediaSec(timeSec, archiveDurationSec, videoEl.duration)
+          : Math.max(0, Math.min(Math.max(0, (videoEl.duration || timeSec) - 0.1), timeSec));
       try {
         videoEl.currentTime = target;
       } catch {

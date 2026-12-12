@@ -8,6 +8,7 @@ import type {
 } from '../types/archive';
 import { ROLE_DEFINITIONS, ROLE_ORDER } from '../lib/roles';
 import { archiveApi } from '../lib/api';
+import { signInWithGoogle } from '../lib/firebase';
 
 interface RoleAccessModalProps {
   authStatus: AuthStatusResponse;
@@ -129,6 +130,31 @@ export const RoleAccessModal: React.FC<RoleAccessModalProps> = ({
       setNotice(`Masuk sebagai Kontributor "${res.user.name}".`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal masuk sebagai kontributor.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setError(null);
+    setNotice(null);
+    setSubmitting(true);
+    try {
+      const credential = await signInWithGoogle();
+      const idToken = await credential.user.getIdToken();
+      const res = await archiveApi.syncFirebaseAuth(idToken);
+      onAuthChanged(res.auth);
+      setNotice(`Masuk dengan Google sebagai Kontributor "${res.user.name}".`);
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setError('Proses masuk dengan Google dibatalkan.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Gagal masuk dengan akun Google.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -420,6 +446,41 @@ export const RoleAccessModal: React.FC<RoleAccessModalProps> = ({
                 </div>
               ) : (
                 <div className="space-y-4">
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={handleGoogleSignIn}
+                    className="flex min-h-[42px] w-full items-center justify-center gap-2.5 rounded-md border border-neutral-300 bg-white px-4 py-2 text-xs font-medium text-neutral-900 transition-colors hover:bg-neutral-50 disabled:opacity-50 dark:border-[#2E322E] dark:bg-[#161916] dark:text-[#F2F2EF] dark:hover:bg-[#1D211D]"
+                  >
+                    <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 0 0 0 10.76l3.98-3.09z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                      />
+                    </svg>
+                    <span>Masuk dengan Google</span>
+                  </button>
+
+                  <div className="flex items-center gap-3">
+                    <div className="h-px flex-1 bg-neutral-200 dark:bg-[#262926]" />
+                    <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                      atau akun kontributor
+                    </span>
+                    <div className="h-px flex-1 bg-neutral-200 dark:bg-[#262926]" />
+                  </div>
+
                   <div className="flex items-center gap-4 border-b border-neutral-200 pb-2 text-xs dark:border-[#262926]">
                     <button
                       type="button"

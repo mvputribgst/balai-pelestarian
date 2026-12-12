@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ArchiveState,
   AuthStatusResponse,
@@ -7,6 +7,7 @@ import type {
   FaceModelState,
   FeedSortMode,
   PersonProfile,
+  ProviderIntegrationsStatus,
   SyncLogEntry,
   SyncWebhookTarget,
   TimestampTemplate,
@@ -15,7 +16,9 @@ import type {
   UserRole,
   VideoItem,
 } from './types/archive';
-import { archiveApi } from './lib/api';
+import { onAuthStateChanged } from 'firebase/auth';
+import { archiveApi, getAuthToken } from './lib/api';
+import { auth } from './lib/firebase';
 import {
   canAccessTab,
   getRequiredRoleForTab,
@@ -66,6 +69,12 @@ export default function App() {
   const [selectedChannelFilter, setSelectedChannelFilter] = useState<string | null>(null);
   const [sortMode, setSortMode] = useState<FeedSortMode>('untuk-anda');
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse>(DEFAULT_AUTH_STATUS);
+  const [providerStatus, setProviderStatus] = useState<ProviderIntegrationsStatus>({
+    doodstreamConfigured: false,
+    filemoonConfigured: false,
+    vidaraConfigured: false,
+    streamtapeConfigured: false,
+  });
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [showPlaybackSettings, setShowPlaybackSettings] = useState(false);
   const [showRoleModal, setShowRoleModal] = useState(false);
@@ -100,10 +109,16 @@ export default function App() {
 
   const refreshBootstrap = () =>
     archiveApi.bootstrap().then((data) => {
+      if (!data || !Array.isArray(data.videos)) {
+        throw new Error('Data arsip dari server tidak lengkap.');
+      }
       setArchive(data);
       setTimestampTemplates(data.timestampTemplates ?? []);
       if (data.auth) {
         setAuthStatus(data.auth);
+      }
+      if (data.providerStatus) {
+        setProviderStatus(data.providerStatus);
       }
       if (data.userPreferences) {
         const syncedPrefs = sanitizePlaybackPreferences(data.userPreferences);
@@ -113,16 +128,27 @@ export default function App() {
       return data;
     });
 
+  const restoredRoleRef = useRef<UserRole | null>(null);
+  const pendingFbTokenRef = useRef<(() => Promise<string>) | null>(null);
+
   useEffect(() => {
     let active = true;
     archiveApi
       .bootstrap()
       .then((data) => {
         if (!active) return;
+        if (!data || !Array.isArray(data.videos)) {
+          throw new Error('Data arsip dari server tidak lengkap.');
+        }
         setArchive(data);
         setTimestampTemplates(data.timestampTemplates ?? []);
+        const restoredRole: UserRole = data.auth?.user?.role ?? 'viewer';
+        restoredRoleRef.current = restoredRole;
         if (data.auth) {
           setAuthStatus(data.auth);
+        }
+        if (data.providerStatus) {
+          setProviderStatus(data.providerStatus);
         }
         if (data.userPreferences) {
           const syncedPrefs = sanitizePlaybackPreferences(data.userPreferences);
@@ -130,6 +156,22 @@ export default function App() {
           saveStoredPlaybackPreferences(syncedPrefs);
         }
         setLoading(false);
+
+        if (restoredRole === 'viewer' && !getAuthToken() && pendingFbTokenRef.current) {
+          const fetchToken = pendingFbTokenRef.current;
+          pendingFbTokenRef.current = null;
+          fetchToken()
+            .then((idToken) => archiveApi.syncFirebaseAuth(idToken))
+            .then((res) => {
+              if (!active) return;
+              restoredRoleRef.current = res.auth.user.role;
+              setAuthStatus(res.auth);
+              return refreshBootstrap();
+            })
+            .catch(() => {
+              // Ignore transient Firebase session sync failures on initial load
+            });
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -139,6 +181,31 @@ export default function App() {
     return () => {
       active = false;
     };
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      if (!fbUser || getAuthToken()) return;
+      if (restoredRoleRef.current === null) {
+        pendingFbTokenRef.current = () => fbUser.getIdToken();
+        return;
+      }
+      if (restoredRoleRef.current !== 'viewer') {
+        return;
+      }
+      fbUser
+        .getIdToken()
+        .then((idToken) => archiveApi.syncFirebaseAuth(idToken))
+        .then((res) => {
+          restoredRoleRef.current = res.auth.user.role;
+          setAuthStatus(res.auth);
+          return refreshBootstrap();
+        })
+        .catch(() => {
+          // Ignore transient Firebase session sync failures on initial load
+        });
+    });
+    return () => unsubscribe();
   }, []);
 
   const currentRole: UserRole = authStatus.user.role;
@@ -151,6 +218,7 @@ export default function App() {
   };
 
   const handleAuthChanged = (nextAuth: AuthStatusResponse) => {
+    restoredRoleRef.current = nextAuth.user.role;
     setAuthStatus(nextAuth);
     setActiveTab((prev) => resolveFallbackTab(nextAuth.user.role, prev));
     if (!hasPermission(nextAuth.user.role, 'upload_video')) {
@@ -213,15 +281,16 @@ export default function App() {
   };
 
   const handleVideoUpdated = (
-    updated: VideoItem,
+    updated: VideoItem | undefined,
     nextPeople?: PersonProfile[],
     nextTemplates?: TimestampTemplate[]
   ) => {
+    if (!updated || typeof updated.id !== 'string' || !updated.id) return;
     setArchive((prev) => {
       if (!prev) return prev;
       return {
         ...prev,
-        videos: prev.videos.map((v) => (v.id === updated.id ? updated : v)),
+        videos: prev.videos.map((v) => (v && v.id === updated.id ? updated : v)),
         people: nextPeople ?? prev.people,
       };
     });
@@ -233,30 +302,33 @@ export default function App() {
     people: PersonProfile[];
     faceModel: FaceModelState;
   }) => {
+    if (!payload || !Array.isArray(payload.videos)) return;
     setArchive((prev) => {
       if (!prev) return prev;
       return {
         ...prev,
-        videos: payload.videos,
-        people: payload.people,
-        faceModel: payload.faceModel,
+        videos: payload.videos.filter((v): v is VideoItem => Boolean(v && v.id)),
+        people: Array.isArray(payload.people) ? payload.people : prev.people,
+        faceModel: payload.faceModel ?? prev.faceModel,
       };
     });
   };
 
   const handleInteractionsUpdated = (
-    next: UserInteractionState,
+    next: UserInteractionState | undefined,
     nextChannel?: Channel,
     nextCollections?: Collection[]
   ) => {
+    if (!next) return;
     setArchive((prev) => {
       if (!prev) return prev;
       return {
         ...prev,
         interactions: next,
-        channels: nextChannel
-          ? prev.channels.map((c) => (c.id === nextChannel.id ? nextChannel : c))
-          : prev.channels,
+        channels:
+          nextChannel && nextChannel.id
+            ? prev.channels.map((c) => (c && c.id === nextChannel.id ? nextChannel : c))
+            : prev.channels,
         collections: nextCollections ?? prev.collections,
       };
     });
@@ -268,6 +340,7 @@ export default function App() {
     people: PersonProfile[],
     templates: TimestampTemplate[]
   ) => {
+    if (!video || !video.id) return;
     if (localUrl) {
       setLocalVideoUrls((prev) => ({ ...prev, [video.id]: localUrl }));
     }
@@ -276,10 +349,10 @@ export default function App() {
       return {
         ...prev,
         videos: [video, ...prev.videos],
-        people,
+        people: Array.isArray(people) ? people : prev.people,
       };
     });
-    setTimestampTemplates(templates);
+    if (Array.isArray(templates)) setTimestampTemplates(templates);
     setShowUploadModal(false);
     setActiveTab('jelajah');
     setSelectedVideoId(video.id);
@@ -385,6 +458,7 @@ export default function App() {
             onSelectPerson={(personId) => handleSelectPerson(personId)}
             onOpenLabelingStudio={() => handleSelectTab('pelabelan')}
             userPreferences={userPreferences}
+            providerStatus={providerStatus}
             onOpenPlaybackSettings={() => setShowPlaybackSettings(true)}
           />
         )}

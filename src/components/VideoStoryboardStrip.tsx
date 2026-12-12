@@ -37,11 +37,22 @@ export const VideoStoryboardStrip: React.FC<VideoStoryboardStripProps> = ({
 
     if (!video.videoUrl) return;
 
+    const targetPoints = computeBalancedFramePoints(
+      video.durationSec,
+      undefined,
+      STORYBOARD_FRAME_COUNT
+    );
+
     let cancelled = false;
     const extractAll = async () => {
-      for (const frame of frames) {
+      for (const frame of targetPoints) {
         if (cancelled) break;
-        const dataUrl = await extractVideoFrameDataUrl(video.videoUrl!, frame.timeSec, 320);
+        const dataUrl = await extractVideoFrameDataUrl(
+          video.videoUrl!,
+          frame.timeSec,
+          320,
+          video.durationSec
+        );
         if (cancelled) break;
         if (dataUrl) {
           setExtractedFrames((prev) => ({ ...prev, [frame.index]: dataUrl }));
@@ -53,7 +64,7 @@ export const VideoStoryboardStrip: React.FC<VideoStoryboardStripProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [video.id, video.videoUrl, frames]);
+  }, [video.id, video.videoUrl, video.durationSec]);
 
   // Identify frame nearest to current playback position
   const activeFrameIndex = useMemo(() => {

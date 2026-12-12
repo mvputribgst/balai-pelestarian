@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Crosshair,
+  ExternalLink,
   Eye,
   Maximize2,
   Minimize2,
@@ -8,6 +9,7 @@ import {
   Play,
   RotateCw,
   ScanFace,
+  Server,
   SlidersHorizontal,
   Volume2,
   VolumeX,
@@ -17,6 +19,7 @@ import type {
   TimestampChapter,
   UserPlaybackPreferences,
   VideoItem,
+  VideoSourceMirror,
 } from '../types/archive';
 import { formatDuration } from '../lib/validation';
 import {
@@ -29,6 +32,14 @@ import {
   getArchivalFrameObjectPosition,
   getDefaultVideoFrameTimeSec,
 } from '../lib/videoPreview';
+import {
+  mapArchiveSecToMediaSec,
+  mapMediaSecToArchiveSec,
+} from '../lib/videoPlayback';
+import {
+  buildVideoPlaybackSources,
+  isSafeVideoSourceMirror,
+} from '../lib/videoSources';
 
 export interface FaceBoxDraft {
   x: number;
@@ -57,6 +68,11 @@ interface VideoPlayerProps {
   visionDetecting?: boolean;
   userPreferences?: UserPlaybackPreferences;
   onOpenPlaybackSettings?: () => void;
+  selectedSourceId?: string | null;
+  onSelectSource?: (sourceId: string) => void;
+  canManageSources?: boolean;
+  showSourceManager?: boolean;
+  onToggleSourceManager?: () => void;
 }
 
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
@@ -74,12 +90,29 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   visionDetecting = false,
   userPreferences = DEFAULT_PLAYBACK_PREFERENCES,
   onOpenPlaybackSettings,
+  selectedSourceId,
+  onSelectSource,
+  canManageSources = false,
+  showSourceManager = false,
+  onToggleSourceManager,
 }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [showFaces, setShowFaces] = useState(true);
   const [imgError, setImgError] = useState(false);
+  const [mediaError, setMediaError] = useState(false);
+  const [mediaDurationSec, setMediaDurationSec] = useState<number | null>(null);
+  const [mediaCurrentSec, setMediaCurrentSec] = useState<number>(0);
+
+  const playbackSources = useMemo(
+    () => buildVideoPlaybackSources(video),
+    [video.id, video.videoUrl, video.sources, video.uploadedAt, video.technical]
+  );
+
+  const [internalSourceId, setInternalSourceId] = useState<string | null>(
+    () => playbackSources[0]?.id ?? null
+  );
 
   // Smart Fullscreen & Orientation State
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -94,15 +127,68 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const fullscreenOverlayRef = useRef<HTMLDivElement | null>(null);
   const lastReportedRef = useRef<number>(0);
+  const lastWatchPingAtRef = useRef<number>(0);
+  const resumeMediaTimeRef = useRef<number | null>(null);
+
+  const resolvedSourceId = selectedSourceId !== undefined ? selectedSourceId : internalSourceId;
+  const activeSource: VideoSourceMirror | null = useMemo(() => {
+    if (playbackSources.length === 0) return null;
+    if (resolvedSourceId) {
+      const matched = playbackSources.find((s) => s.id === resolvedSourceId);
+      if (matched) return matched;
+    }
+    return playbackSources[0];
+  }, [playbackSources, resolvedSourceId]);
+
+  const primaryNativeSource = useMemo(
+    () => playbackSources.find((s) => s.playbackType === 'native') ?? null,
+    [playbackSources]
+  );
+
+  const isIframeSource = Boolean(activeSource && activeSource.playbackType === 'iframe');
+  const activeNativeVideoUrl = !isIframeSource
+    ? activeSource?.url || video.videoUrl
+    : undefined;
+  const hasPlayableVideo = Boolean(activeNativeVideoUrl && !mediaError && !isIframeSource);
 
   // Reset per-video state when switching videos
   useEffect(() => {
     setImgError(false);
+    setMediaError(false);
+    setMediaDurationSec(null);
+    setMediaCurrentSec(0);
     setIsPlaying(false);
     setMeasuredDims(null);
     setManualRotation(null);
+    setInternalSourceId(playbackSources[0]?.id ?? null);
     lastReportedRef.current = 0;
+    lastWatchPingAtRef.current = 0;
+    resumeMediaTimeRef.current = null;
   }, [video.id]);
+
+  // Clear stale media error when switching between native mirror URLs
+  useEffect(() => {
+    setMediaError(false);
+  }, [activeNativeVideoUrl]);
+
+  const handleSelectPlaybackSource = (source: VideoSourceMirror) => {
+    if (activeSource?.id === source.id) return;
+    if (!isIframeSource && source.playbackType === 'native') {
+      resumeMediaTimeRef.current = videoElRef.current?.currentTime ?? mediaCurrentSec;
+      setMediaError(false);
+    } else if (source.playbackType === 'iframe') {
+      setIsPlaying(false);
+      setIsFullscreen(false);
+    } else {
+      setMediaError(false);
+    }
+
+    if (onSelectSource) {
+      onSelectSource(source.id);
+    } else {
+      setInternalSourceId(source.id);
+    }
+  };
 
   // Track viewport size for smart mobile orientation calculations
   useEffect(() => {
@@ -152,6 +238,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        resumeMediaTimeRef.current = videoElRef.current?.currentTime ?? mediaCurrentSec;
         setIsFullscreen(false);
       }
     };
@@ -191,7 +278,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   // Simulated archival tape timer when playing without an actual HTML5 video stream
   useEffect(() => {
-    if (!isPlaying || video.videoUrl) return;
+    if (!isPlaying || hasPlayableVideo || isIframeSource) return;
     const intervalMs = Math.max(200, Math.round(1000 / playbackRate));
     const timer = window.setInterval(() => {
       onTimeChange(
@@ -199,29 +286,72 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       );
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [isPlaying, video.videoUrl, video.durationSec, currentTimeSec, playbackRate, onTimeChange]);
+  }, [isPlaying, hasPlayableVideo, isIframeSource, video.durationSec, currentTimeSec, playbackRate, onTimeChange]);
 
-  // Sync real HTML5 video element when available
+  // Sync real HTML5 video element when available (supports proportional mapping for archival reels)
   useEffect(() => {
     const el = videoElRef.current;
-    if (!el || !video.videoUrl) return;
+    if (!el || !hasPlayableVideo) return;
     el.muted = isMuted;
     el.playbackRate = playbackRate;
-    if (Math.abs(el.currentTime - currentTimeSec) > 1.5) {
-      el.currentTime = currentTimeSec;
-    }
-    if (isPlaying) {
-      el.play().catch(() => setIsPlaying(false));
-    } else {
-      el.pause();
-    }
-  }, [isPlaying, isMuted, playbackRate, currentTimeSec, video.videoUrl]);
 
-  // Periodically report watch progress for recommendation engine
+    const effectiveDuration =
+      Number.isFinite(el.duration) && el.duration > 0 ? el.duration : mediaDurationSec;
+    if (effectiveDuration && effectiveDuration > 0 && resumeMediaTimeRef.current === null) {
+      const targetMediaSec = mapArchiveSecToMediaSec(
+        currentTimeSec,
+        video.durationSec,
+        effectiveDuration
+      );
+      if (Math.abs(el.currentTime - targetMediaSec) > 0.65) {
+        try {
+          el.currentTime = targetMediaSec;
+          setMediaCurrentSec(targetMediaSec);
+        } catch {
+          // Ignore seek before metadata ready
+        }
+      }
+    }
+
+    if (isPlaying) {
+      if (el.paused) {
+        try {
+          const playResult = el.play();
+          if (playResult && typeof playResult.catch === 'function') {
+            playResult.catch(() => setIsPlaying(false));
+          }
+        } catch {
+          // Ignore JSDOM play() errors
+        }
+      }
+    } else if (!el.paused) {
+      try {
+        el.pause();
+      } catch {
+        // Ignore JSDOM pause() errors
+      }
+    }
+  }, [
+    isPlaying,
+    isMuted,
+    playbackRate,
+    currentTimeSec,
+    hasPlayableVideo,
+    isFullscreen,
+    video.durationSec,
+    mediaDurationSec,
+  ]);
+
+  // Periodically report watch progress for recommendation engine (throttled in real time)
   useEffect(() => {
     if (!onWatchProgress) return;
-    if (currentTimeSec >= lastReportedRef.current + 15) {
+    const now = Date.now();
+    if (
+      currentTimeSec >= lastReportedRef.current + 15 &&
+      now - lastWatchPingAtRef.current >= 5000
+    ) {
       lastReportedRef.current = currentTimeSec;
+      lastWatchPingAtRef.current = now;
       onWatchProgress(currentTimeSec);
     }
   }, [currentTimeSec, onWatchProgress]);
@@ -238,9 +368,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [video.timestamps, currentTimeSec]);
 
   const progressPct =
-    video.durationSec > 0
+    hasPlayableVideo && mediaDurationSec && mediaDurationSec > 0
+      ? Math.min(100, Math.max(0, (mediaCurrentSec / mediaDurationSec) * 100))
+      : video.durationSec > 0
       ? Math.min(100, Math.max(0, (currentTimeSec / video.durationSec) * 100))
       : 0;
+
+  const displayedCurrentSec =
+    hasPlayableVideo && mediaDurationSec && mediaDurationSec > 0
+      ? Math.floor(mediaCurrentSec)
+      : currentTimeSec;
+  const displayedTotalSec =
+    hasPlayableVideo && mediaDurationSec && mediaDurationSec > 0
+      ? Math.round(mediaDurationSec)
+      : video.durationSec;
 
   const handleTogglePlay = () => {
     const next = !isPlaying;
@@ -271,6 +412,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
     const clampedRatio = Math.min(1, Math.max(0, ratio));
     const nextSec = Math.round(clampedRatio * video.durationSec);
+    if (hasPlayableVideo && videoElRef.current && mediaDurationSec && mediaDurationSec > 0) {
+      const targetMedia = mapArchiveSecToMediaSec(nextSec, video.durationSec, mediaDurationSec);
+      try {
+        videoElRef.current.currentTime = targetMedia;
+        setMediaCurrentSec(targetMedia);
+      } catch {
+        // Ignore seek error
+      }
+    }
     onTimeChange(nextSec);
     if (onWatchProgress && nextSec > lastReportedRef.current) {
       lastReportedRef.current = nextSec;
@@ -279,7 +429,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   const handleFrameClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!markingMode || !onFrameMark) return;
+    if (!markingMode) {
+      handleTogglePlay();
+      return;
+    }
+    if (!onFrameMark) return;
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const clickX = ((e.clientX - rect.left) / rect.width) * 100;
@@ -316,6 +470,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   const handleEnterFullscreen = () => {
+    resumeMediaTimeRef.current = videoElRef.current?.currentTime ?? mediaCurrentSec;
     setViewport({ width: window.innerWidth, height: window.innerHeight });
     setManualRotation(null);
     setHudVisible(true);
@@ -323,6 +478,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   const handleExitFullscreen = () => {
+    resumeMediaTimeRef.current = videoElRef.current?.currentTime ?? mediaCurrentSec;
     setIsFullscreen(false);
     setManualRotation(null);
   };
@@ -338,31 +494,89 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   };
 
-  const renderMediaContent = (inFullscreen: boolean) => (
+  const renderMediaContent = (inFullscreen: boolean) => {
+    const mountVideoHere = hasPlayableVideo && inFullscreen === isFullscreen;
+
+    return (
     <>
-      {video.videoUrl ? (
+      {mountVideoHere && activeNativeVideoUrl ? (
         <video
-          ref={inFullscreen ? undefined : videoElRef}
-          src={video.videoUrl}
+          ref={videoElRef}
+          src={activeNativeVideoUrl}
           poster={video.videoFrameThumbnailUrl || video.thumbnailUrl || undefined}
           playsInline
+          preload="metadata"
+          onError={() => setMediaError(true)}
           onLoadedMetadata={(e) => {
             const el = e.currentTarget;
             if (el.videoWidth > 0 && el.videoHeight > 0) {
               setMeasuredDims({ width: el.videoWidth, height: el.videoHeight });
             }
-            if (!isPlaying && currentTimeSec === 0 && video.videoFrameTimeSec && !video.videoFrameThumbnailUrl) {
+            const loadedDur =
+              Number.isFinite(el.duration) && el.duration > 0 ? el.duration : null;
+            if (loadedDur) {
+              setMediaDurationSec(loadedDur);
+            }
+
+            let targetSeek: number | null = null;
+            if (resumeMediaTimeRef.current !== null) {
+              targetSeek = Math.min(
+                Math.max(0, (loadedDur ?? video.durationSec) - 0.1),
+                resumeMediaTimeRef.current
+              );
+              resumeMediaTimeRef.current = null;
+            } else if (currentTimeSec > 0 && loadedDur) {
+              targetSeek = mapArchiveSecToMediaSec(currentTimeSec, video.durationSec, loadedDur);
+            } else if (
+              !isPlaying &&
+              currentTimeSec === 0 &&
+              video.videoFrameTimeSec &&
+              !video.videoFrameThumbnailUrl &&
+              loadedDur
+            ) {
+              targetSeek = mapArchiveSecToMediaSec(
+                video.videoFrameTimeSec,
+                video.durationSec,
+                loadedDur
+              );
+            }
+
+            if (targetSeek !== null) {
               try {
-                el.currentTime = Math.min(
-                  Math.max(0, (el.duration || video.durationSec) - 0.5),
-                  video.videoFrameTimeSec
-                );
+                el.currentTime = targetSeek;
+                setMediaCurrentSec(targetSeek);
               } catch {
                 // Ignore seek failure before ready
               }
             }
+
+            el.muted = isMuted;
+            el.playbackRate = playbackRate;
+            if (isPlaying) {
+              try {
+                const p = el.play();
+                if (p && typeof p.catch === 'function') {
+                  p.catch(() => setIsPlaying(false));
+                }
+              } catch {
+                // Ignore JSDOM play() errors
+              }
+            }
           }}
-          onTimeUpdate={(e) => onTimeChange(Math.floor(e.currentTarget.currentTime))}
+          onTimeUpdate={(e) => {
+            const el = e.currentTarget;
+            const dur =
+              Number.isFinite(el.duration) && el.duration > 0 ? el.duration : mediaDurationSec;
+            setMediaCurrentSec(el.currentTime);
+            const mappedArchiveSec = mapMediaSecToArchiveSec(
+              el.currentTime,
+              dur,
+              video.durationSec
+            );
+            if (mappedArchiveSec !== currentTimeSec) {
+              onTimeChange(mappedArchiveSec);
+            }
+          }}
           onEnded={() => setIsPlaying(false)}
           className={`h-full w-full bg-black ${
             inFullscreen && isVerticalVideo && isMobilePortraitViewport
@@ -418,6 +632,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         aria-hidden="true"
         className="pointer-events-none absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-black/80 via-black/35 to-transparent"
       />
+
+      {/* Centered click-to-play affordance when paused */}
+      {!isPlaying && !markingMode && !inFullscreen && hasPlayableVideo && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center"
+        >
+          <div className="flex h-14 w-14 items-center justify-center rounded-full border border-white/30 bg-black/60 text-white backdrop-blur-[2px] transition-transform duration-150">
+            <Play className="ml-0.5 h-6 w-6 fill-white" />
+          </div>
+        </div>
+      )}
 
       {/* Active frame-marking guidance banner */}
       {markingMode && !inFullscreen && (
@@ -520,7 +746,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
     </>
-  );
+    );
+  };
 
   // Fullscreen rotated stage inline style (strictly compositor transform for mobile smart rotation)
   const rotatedStageStyle: React.CSSProperties = fullscreenLayout.isRotated
@@ -546,13 +773,53 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         className="w-full overflow-hidden border border-neutral-200 bg-neutral-950 dark:border-[#262926]"
       >
         {/* Viewport frame: adapts cleanly for 9:16 vertical videos vs 16:9 horizontal videos */}
-        {isVerticalVideo ? (
+        {isIframeSource && activeSource && isSafeVideoSourceMirror(activeSource) ? (
+          isVerticalVideo ? (
+            <div className="flex w-full justify-center bg-[#0B0C0B] py-0 sm:py-3">
+              <div
+                data-testid="vertical-video-stage"
+                className="relative aspect-[9/16] w-full max-w-[400px] max-h-[76vh] overflow-hidden bg-black"
+              >
+                <iframe
+                  key={activeSource.id}
+                  src={activeSource.url}
+                  title={`${video.title} — ${activeSource.label}`}
+                  referrerPolicy="no-referrer"
+                  allow="autoplay; fullscreen; picture-in-picture"
+                  allowFullScreen
+                  sandbox="allow-scripts allow-same-origin allow-presentation allow-forms"
+                  data-testid="external-source-iframe"
+                  data-source-provider={activeSource.provider}
+                  className="h-full w-full border-0 bg-black"
+                />
+              </div>
+            </div>
+          ) : (
+            <div
+              data-testid="horizontal-video-stage"
+              className="relative aspect-video w-full overflow-hidden bg-neutral-950"
+            >
+              <iframe
+                key={activeSource.id}
+                src={activeSource.url}
+                title={`${video.title} — ${activeSource.label}`}
+                referrerPolicy="no-referrer"
+                allow="autoplay; fullscreen; picture-in-picture"
+                allowFullScreen
+                sandbox="allow-scripts allow-same-origin allow-presentation allow-forms"
+                data-testid="external-source-iframe"
+                data-source-provider={activeSource.provider}
+                className="h-full w-full border-0 bg-black"
+              />
+            </div>
+          )
+        ) : isVerticalVideo ? (
           <div className="flex w-full justify-center bg-[#0B0C0B] py-0 sm:py-3">
             <div
               onClick={handleFrameClick}
               data-testid="vertical-video-stage"
               className={`relative aspect-[9/16] w-full max-w-[400px] max-h-[76vh] overflow-hidden bg-black select-none ${
-                markingMode ? 'cursor-crosshair' : ''
+                markingMode ? 'cursor-crosshair' : 'cursor-pointer'
               }`}
             >
               {renderMediaContent(false)}
@@ -563,15 +830,37 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             onClick={handleFrameClick}
             data-testid="horizontal-video-stage"
             className={`relative aspect-video w-full overflow-hidden bg-neutral-950 select-none ${
-              markingMode ? 'cursor-crosshair' : ''
+              markingMode ? 'cursor-crosshair' : 'cursor-pointer'
             }`}
           >
             {renderMediaContent(false)}
           </div>
         )}
 
-        {/* Controls Bar */}
-        <div className="border-t border-neutral-800 bg-[#111211] px-4 py-3 text-neutral-200">
+        {/* Controls Bar (Native HTML5 controls vs External Embed Notice) */}
+        {isIframeSource && activeSource ? (
+          <div
+            data-testid="external-source-notice"
+            className="flex flex-wrap items-center justify-between gap-2.5 border-t border-neutral-800 bg-[#111211] px-4 py-2.5 text-xs text-neutral-300"
+          >
+            <p className="min-w-0 leading-relaxed">
+              Pemutar eksternal <span className="font-medium text-white">{activeSource.label}</span>{' '}
+              aktif. Overlay wajah, lompat bab, dan layar penuh cerdas tersedia pada{' '}
+              <span className="text-[#8CD5B3]">Server Utama</span>.
+            </p>
+            {primaryNativeSource && (
+              <button
+                type="button"
+                data-testid="back-to-primary-source-btn"
+                onClick={() => handleSelectPlaybackSource(primaryNativeSource)}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded border border-[#6BB392]/60 bg-[#154734]/40 px-2.5 py-1 text-xs font-medium text-[#E8EFEA] transition-colors hover:border-[#8CD5B3] hover:bg-[#154734]/70 whitespace-nowrap shrink-0"
+              >
+                <span>Kembali ke {primaryNativeSource.label}</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="border-t border-neutral-800 bg-[#111211] px-4 py-3 text-neutral-200">
           {/* Timeline scrubber with chapter ticks */}
           <div
             role="slider"
@@ -635,7 +924,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </button>
 
               <span className="font-mono text-xs text-neutral-300 tabular-nums whitespace-nowrap">
-                {formatDuration(currentTimeSec)} / {formatDuration(video.durationSec)}
+                {formatDuration(displayedCurrentSec)} / {formatDuration(displayedTotalSec)}
               </span>
             </div>
 
@@ -718,7 +1007,67 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </button>
             </div>
           </div>
-        </div>
+          </div>
+        )}
+
+        {/* Hybrid Multi-Source Switcher Bar */}
+        {(playbackSources.length > 0 || canManageSources) && (
+          <div
+            data-testid="video-source-switcher"
+            className="flex flex-wrap items-center justify-between gap-2.5 border-t border-neutral-800/90 bg-[#0D0E0D] px-4 py-2.5 text-xs text-neutral-300"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-neutral-400 whitespace-nowrap shrink-0">
+                <Server className="h-3.5 w-3.5 text-neutral-500" />
+                <span>Sumber Putar:</span>
+              </span>
+              {playbackSources.map((src, idx) => {
+                const isSelected = activeSource?.id === src.id;
+                return (
+                  <button
+                    key={src.id}
+                    type="button"
+                    data-testid={`source-btn-${src.provider}-${idx}`}
+                    data-source-id={src.id}
+                    aria-pressed={isSelected}
+                    onClick={() => handleSelectPlaybackSource(src)}
+                    className={`inline-flex min-h-[30px] items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      isSelected
+                        ? 'border-[#6BB392] bg-[#154734]/45 text-white'
+                        : 'border-neutral-800 bg-neutral-900/60 text-neutral-300 hover:border-neutral-600 hover:text-white'
+                    }`}
+                  >
+                    <span>{src.label}</span>
+                    {src.qualityLabel && (
+                      <span className="font-mono text-[10px] text-neutral-400">
+                        · {src.qualityLabel}
+                      </span>
+                    )}
+                    {src.playbackType === 'iframe' && (
+                      <ExternalLink className="h-3 w-3 text-neutral-400" aria-hidden="true" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {canManageSources && onToggleSourceManager && (
+              <button
+                type="button"
+                data-testid="toggle-source-manager-btn"
+                aria-expanded={showSourceManager}
+                onClick={onToggleSourceManager}
+                className={`inline-flex min-h-[30px] items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  showSourceManager
+                    ? 'border-[#8CD5B3] bg-[#154734]/35 text-[#8CD5B3]'
+                    : 'border-neutral-700 text-neutral-300 hover:border-neutral-500 hover:text-white'
+                }`}
+              >
+                <span>{showSourceManager ? 'Tutup Pengelola Sumber' : '+ Kelola Sumber'}</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Smart Immersive Fullscreen Overlay */}
@@ -870,7 +1219,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     </button>
 
                     <span className="font-mono text-xs text-white/90 tabular-nums whitespace-nowrap">
-                      {formatDuration(currentTimeSec)} / {formatDuration(video.durationSec)}
+                      {formatDuration(displayedCurrentSec)} / {formatDuration(displayedTotalSec)}
                     </span>
                   </div>
 

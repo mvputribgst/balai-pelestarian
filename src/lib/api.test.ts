@@ -69,4 +69,22 @@ describe('requestJson & archiveApi client resilience', () => {
       expect.objectContaining({ method: 'DELETE' })
     );
   });
+
+  it('rejects non-JSON HTTP 200 responses instead of returning an empty object', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw new SyntaxError('Unexpected token < in JSON');
+        },
+      })
+    );
+
+    await expect(requestJson('/api/videos/vid-gamelan-1984/watch', { method: 'POST' })).rejects.toThrow(
+      /bukan JSON/i
+    );
+  });
 });
+

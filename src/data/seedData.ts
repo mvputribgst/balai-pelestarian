@@ -136,6 +136,7 @@ export function createSeedArchiveState(): ArchiveState {
           'Rekaman observasional berdurasi penuh dari latihan karawitan laras pelog menjelang malam tirakatan di Kotagede. Menyorot koordinasi antarpenabuh saron, demung, dan bonang di bawah cahaya sore yang masuk melalui tiang kayu jati berukir.',
         channelId: 'ch-mataram',
         thumbnailUrl: '/src/assets/images/archive_gamelan_pendopo_1796219919806.jpg',
+        videoUrl: '/api/media/vid-gamelan-1984.mp4',
         technical: {
           fileName: 'gamelan_kotagede_1984_master.mkv',
           fileExtension: 'mkv',
@@ -266,6 +267,7 @@ export function createSeedArchiveState(): ArchiveState {
           'Dokumentasi utuh proses menenun kain hinggi di halaman batu kampung adat Prailiu. Memperlihatkan ketekunan penenun mengencangkan lungsi dengan alat tenun gedogan serta motif pewarnaan biru nila dan akar mengkudu.',
         channelId: 'ch-wastra',
         thumbnailUrl: '/src/assets/images/archive_tenun_sumba_1796219921190.jpg',
+        videoUrl: '/api/media/vid-tenun-1996.mp4',
         technical: {
           fileName: 'tenun_prailiu_1996_master.mkv',
           fileExtension: 'mkv',
@@ -358,6 +360,7 @@ export function createSeedArchiveState(): ArchiveState {
           'Fragmen langka pertunjukan wayang kulit dari sisi belakang kelir dengan penerangan lampu blencong minyak kelapa. Menampilkan sabetan halus Ki Hadi Darmono dan bayangan tajam tokoh Bima di atas layar katun putih.',
         channelId: 'ch-mataram',
         thumbnailUrl: '/src/assets/images/archive_wayang_kulit_1796219922444.jpg',
+        videoUrl: '/api/media/vid-wayang-1979.mp4',
         technical: {
           fileName: 'wayang_dewa_ruci_1979_master.mov',
           fileExtension: 'mov',
@@ -458,6 +461,7 @@ export function createSeedArchiveState(): ArchiveState {
           'Catatan visual keseharian petani membuka saluran air batu berlumut saat kabut pagi masih turun di lembah sawah Bali. Mendokumentasikan tata kelola pembagian air kolektif tanpa narasi suara berlebih.',
         channelId: 'ch-subak',
         thumbnailUrl: '/src/assets/images/archive_subak_bali_1796219923337.jpg',
+        videoUrl: '/api/media/vid-subak-2004.mp4',
         technical: {
           fileName: 'subak_tegalalang_2004.mp4',
           fileExtension: 'mp4',
@@ -530,6 +534,7 @@ export function createSeedArchiveState(): ArchiveState {
           'Rekaman kerja kolektif para panrita lopi memahat balok kayu besar menggunakan kapak tradisional di tepi pantai berpasir Bulukumba. Seluruh pengukuran dilakukan berdasarkan pengetahuan lisan turun-temurun tanpa cetak biru kertas.',
         channelId: 'ch-maritim',
         thumbnailUrl: '/src/assets/images/archive_phinisi_makassar_1796219923237.jpg',
+        videoUrl: '/api/media/vid-phinisi-2011.mp4',
         technical: {
           fileName: 'phinisi_tanaberu_2011_arsip.mov',
           fileExtension: 'mov',
@@ -629,6 +634,7 @@ export function createSeedArchiveState(): ArchiveState {
           'Dokumentasi kecepatan ritme tepuk dada, jentik jari, dan syair bersahut oleh barisan penari muda Gayo Lues di dalam balai kayu terbuka. Menangkap dinamika perubahan tempo dari pelan hingga puncak serentak.',
         channelId: 'ch-gayo',
         thumbnailUrl: '/src/assets/images/archive_tari_saman_1796219925854.jpg',
+        videoUrl: '/api/media/vid-saman-2016.mp4',
         technical: {
           fileName: 'tari_saman_blangkejeren_2016.mp4',
           fileExtension: 'mp4',
@@ -728,7 +734,8 @@ export function createSeedArchiveState(): ArchiveState {
         description:
           'Salinan pita analog 16mm dari wawancara bengkel pahat topeng kayu di Cirebon. Menjelaskan tahap pemilihan kayu jaranan, tata proporsi karakter Klana, hingga pelapisan warna merah tanah.',
         channelId: 'ch-mataram',
-        thumbnailUrl: '',
+        thumbnailUrl: '/src/assets/images/archive_topeng_cirebon_1796357115972.jpg',
+        videoUrl: '/api/media/vid-arsip-cirebon-1988.mp4',
         technical: {
           fileName: 'topeng_klana_slangit_1988.mkv',
           fileExtension: 'mkv',
@@ -800,7 +807,8 @@ export function createSeedArchiveState(): ArchiveState {
         description:
           'Dokumentasi musyawarah warga sebelum pergantian susunan bambu atap rumah adat Tongkonan di Tana Toraja. Memuat rincian pembagian tugas keluarga dan nyanyian kerja kolektif.',
         channelId: 'ch-maritim',
-        thumbnailUrl: '',
+        thumbnailUrl: '/src/assets/images/archive_tongkonan_toraja_1796357116992.jpg',
+        videoUrl: '/api/media/vid-arsip-toraja-1993.mp4',
         technical: {
           fileName: 'tongkonan_kete_kesu_1993.mkv',
           fileExtension: 'mkv',
@@ -844,6 +852,7 @@ export function createSeedArchiveState(): ArchiveState {
           'Rekaman vertikal jarak dekat yang memfokuskan gerak jemari, lirikan mata (seledet), dan lipatan kain prada emas penari Legong Keraton saat gladi sore di pelataran pura. Format potret 9:16 menjaga keutuhan postur tubuh penari dari mahkota hingga kaki.',
         channelId: 'ch-subak',
         thumbnailUrl: '/src/assets/images/archival_legong_vertical_1796303621394.jpg',
+        videoUrl: '/api/media/vid-legong-vertikal-1998.mp4',
         orientation: 'portrait',
         aspectRatio: 9 / 16,
         technical: {
@@ -936,6 +945,7 @@ export function createSeedArchiveState(): ArchiveState {
           'Dokumentasi vertikal dari halaman sanggar batik Laweyan yang merekam ketelitian pembatik senior menggoreskan malam cair pada motif parang sogan. Pengambilan potret menonjolkan keselarasan posisi gawangan bambu, wajan kompor, dan gerak pergelangan tangan.',
         channelId: 'ch-mataram',
         thumbnailUrl: '/src/assets/images/archival_batik_vertical_1796303619826.jpg',
+        videoUrl: '/api/media/vid-batik-solo-vertikal-2022.mp4',
         orientation: 'portrait',
         aspectRatio: 9 / 16,
         technical: {
@@ -1011,6 +1021,7 @@ export function createSeedArchiveState(): ArchiveState {
           'Rekaman pertemuan empu karawitan di Imogiri saat membandingkan laras slendro dan pelog bersama penabuh muda. Menampilkan uraian singkat Ki Sastro Wijoyo mengenai etika tabuhan dan iringan wayang.',
         channelId: 'ch-mataram',
         thumbnailUrl: '/src/assets/images/archive_gamelan_pendopo_1796219919806.jpg',
+        videoUrl: '/api/media/vid-karawitan-imogiri-1991.mp4',
         technical: {
           fileName: 'karawitan_imogiri_1991_arsip.mkv',
           fileExtension: 'mkv',
@@ -1084,6 +1095,7 @@ export function createSeedArchiveState(): ArchiveState {
           'Unggahan ulang dari kaset VHS siaran televisi daerah dengan pembukaan terpotong sekitar 2 menit dan logo stasiun di sudut kanan atas bingkai.',
         channelId: 'ch-mataram',
         thumbnailUrl: '/src/assets/images/archive_gamelan_pendopo_1796219919806.jpg',
+        videoUrl: '/api/media/vid-gamelan-1984-salinan-wm.mp4',
         technical: {
           fileName: 'gamelan_kotagede_1984_siaran_tv.mp4',
           fileExtension: 'mp4',
@@ -1150,6 +1162,7 @@ export function createSeedArchiveState(): ArchiveState {
           'Salinan berformat WebM yang dipotong pada tepi bingkai (crop 18%) dan dipangkas bagian akhirnya, disertai tanda air kanal unggahan ulang.',
         channelId: 'ch-maritim',
         thumbnailUrl: '/src/assets/images/archive_phinisi_makassar_1796219923237.jpg',
+        videoUrl: '/api/media/vid-phinisi-2011-salinan-crop.mp4',
         technical: {
           fileName: 'phinisi_tanaberu_potongan_medsos.webm',
           fileExtension: 'webm',
@@ -1207,6 +1220,7 @@ export function createSeedArchiveState(): ArchiveState {
           'Berkas hasil konversi lama ke format AVI resolusi 720p dengan sedikit pemotongan tepi hitam (crop 8%) dan selisih durasi 26 detik dari master.',
         channelId: 'ch-wastra',
         thumbnailUrl: '/src/assets/images/archive_tenun_sumba_1796219921190.jpg',
+        videoUrl: '/api/media/vid-tenun-1996-salinan-avi.mp4',
         technical: {
           fileName: 'tenun_prailiu_1996_konversi.avi',
           fileExtension: 'avi',

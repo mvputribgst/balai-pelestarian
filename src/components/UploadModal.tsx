@@ -7,10 +7,12 @@ import type {
   TimestampTemplate,
   VideoItem,
   VideoOrientation,
+  VideoSourceProvider,
 } from '../types/archive';
 import { archiveApi } from '../lib/api';
 import { draftTimestampsFromTemplates } from '../lib/recommendation';
 import { formatDuration, parseTimestampInput } from '../lib/validation';
+import { parseProviderSourceInput } from '../lib/videoSources';
 import { VideoFramePicker } from './VideoFramePicker';
 
 interface UploadModalProps {
@@ -49,6 +51,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   const [aiCategories, setAiCategories] = useState('');
   const [facesInput, setFacesInput] = useState('');
 
+  const [localVideoFile, setLocalVideoFile] = useState<File | null>(null);
   const [localVideoUrl, setLocalVideoUrl] = useState<string | undefined>(undefined);
   const [localFileName, setLocalFileName] = useState<string>('');
   const [videoFrameTimeSec, setVideoFrameTimeSec] = useState<number>(30);
@@ -56,6 +59,11 @@ export const UploadModal: React.FC<UploadModalProps> = ({
     undefined
   );
   const [customThumbnailUrl, setCustomThumbnailUrl] = useState<string | undefined>(undefined);
+  const [doodstreamMirrorInput, setDoodstreamMirrorInput] = useState('');
+  const [filemoonMirrorInput, setFilemoonMirrorInput] = useState('');
+  const [vidaraMirrorInput, setVidaraMirrorInput] = useState('');
+  const [streamtapeMirrorInput, setStreamtapeMirrorInput] = useState('');
+  const [directMirrorInput, setDirectMirrorInput] = useState('');
 
   const handleFramePickerChange = useCallback(
     (next: {
@@ -93,6 +101,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
     if (!file) return;
     if (localVideoUrl) URL.revokeObjectURL(localVideoUrl);
     const url = URL.createObjectURL(file);
+    setLocalVideoFile(file);
     setLocalVideoUrl(url);
     setLocalFileName(file.name);
     if (!title) {
@@ -248,6 +257,77 @@ export const UploadModal: React.FC<UploadModalProps> = ({
           ? localFileName.split('.').pop()?.toLowerCase()
           : undefined;
 
+      let persistedVideoUrl: string | undefined;
+      if (localVideoFile && localVideoFile.size <= 50 * 1024 * 1024) {
+        try {
+          const mediaRes = await archiveApi.uploadMediaFile(localVideoFile);
+          persistedVideoUrl = mediaRes.videoUrl;
+        } catch {
+          // Keep session object URL fallback if server rejects non-MP4/WebM format
+        }
+      }
+
+      const externalSources: Array<{
+        provider: Exclude<VideoSourceProvider, 'local'>;
+        url: string;
+        label?: string;
+        qualityLabel?: string;
+      }> = [];
+
+      const mirrorDrafts: Array<{
+        provider: Exclude<VideoSourceProvider, 'local'>;
+        raw: string;
+        label: string;
+        qualityLabel: string;
+      }> = [
+        {
+          provider: 'doodstream',
+          raw: doodstreamMirrorInput,
+          label: 'DoodStream',
+          qualityLabel: 'Embed',
+        },
+        {
+          provider: 'filemoon',
+          raw: filemoonMirrorInput,
+          label: 'Filemoon',
+          qualityLabel: 'Embed',
+        },
+        {
+          provider: 'vidara',
+          raw: vidaraMirrorInput,
+          label: 'Vidara',
+          qualityLabel: 'Embed',
+        },
+        {
+          provider: 'streamtape',
+          raw: streamtapeMirrorInput,
+          label: 'Streamtape',
+          qualityLabel: 'Embed',
+        },
+        {
+          provider: 'direct',
+          raw: directMirrorInput,
+          label: 'Cermin Langsung (CDN)',
+          qualityLabel: 'Direct',
+        },
+      ];
+
+      for (const draft of mirrorDrafts) {
+        if (!draft.raw.trim()) continue;
+        const parsed = parseProviderSourceInput(draft.provider, draft.raw);
+        if (!parsed.ok) {
+          setError(`${draft.label}: ${parsed.error}`);
+          setSubmitting(false);
+          return;
+        }
+        externalSources.push({
+          provider: draft.provider,
+          url: parsed.url,
+          label: draft.label,
+          qualityLabel: draft.qualityLabel,
+        });
+      }
+
       const res = await archiveApi.uploadVideo({
         title: title.trim(),
         description: description.trim(),
@@ -257,6 +337,8 @@ export const UploadModal: React.FC<UploadModalProps> = ({
         eventYear: parsedYear,
         eventDate: eventDate || undefined,
         durationSec,
+        videoUrl: persistedVideoUrl,
+        sources: externalSources.length > 0 ? externalSources : undefined,
         customThumbnailUrl,
         videoFrameTimeSec,
         videoFrameThumbnailUrl,
@@ -276,7 +358,12 @@ export const UploadModal: React.FC<UploadModalProps> = ({
         timestamps,
       });
 
-      onUploaded(res.video, localVideoUrl, res.people, res.timestampTemplates);
+      onUploaded(
+        res.video,
+        persistedVideoUrl ? undefined : localVideoUrl,
+        res.people,
+        res.timestampTemplates
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal mengunggah arsip video.');
     } finally {
@@ -649,6 +736,99 @@ export const UploadModal: React.FC<UploadModalProps> = ({
             orientation={orientation}
             onChange={handleFramePickerChange}
           />
+
+          {/* Optional Hybrid Playback Mirrors */}
+          <div className="border border-neutral-200 bg-[#FAFAF8] p-4 dark:border-[#262926] dark:bg-[#141614]">
+            <p className="font-medium text-neutral-900 dark:text-neutral-100">
+              Cermin Pemutaran Eksternal (Opsional — Mode Hybrid)
+            </p>
+            <p className="mt-0.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+              Tambahkan tautan atau kode berkas cadangan agar penonton dapat memilih sumber putar
+              selain Server Utama.
+            </p>
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="upload-mirror-doodstream"
+                  className="block text-[11px] text-neutral-700 dark:text-neutral-300"
+                >
+                  DoodStream (URL / file_code)
+                </label>
+                <input
+                  id="upload-mirror-doodstream"
+                  type="text"
+                  value={doodstreamMirrorInput}
+                  onChange={(e) => setDoodstreamMirrorInput(e.target.value)}
+                  placeholder="https://doodstream.com/e/kode atau kode"
+                  className="mt-1 w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 font-mono text-xs text-neutral-900 dark:border-[#2E322E] dark:bg-[#161816] dark:text-neutral-100"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="upload-mirror-filemoon"
+                  className="block text-[11px] text-neutral-700 dark:text-neutral-300"
+                >
+                  Filemoon (URL / file_code)
+                </label>
+                <input
+                  id="upload-mirror-filemoon"
+                  type="text"
+                  value={filemoonMirrorInput}
+                  onChange={(e) => setFilemoonMirrorInput(e.target.value)}
+                  placeholder="https://filemoon.sx/e/kode atau kode"
+                  className="mt-1 w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 font-mono text-xs text-neutral-900 dark:border-[#2E322E] dark:bg-[#161816] dark:text-neutral-100"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="upload-mirror-vidara"
+                  className="block text-[11px] text-neutral-700 dark:text-neutral-300"
+                >
+                  Vidara (URL / filecode)
+                </label>
+                <input
+                  id="upload-mirror-vidara"
+                  type="text"
+                  value={vidaraMirrorInput}
+                  onChange={(e) => setVidaraMirrorInput(e.target.value)}
+                  placeholder="https://vidara.to/e/kode atau kode"
+                  className="mt-1 w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 font-mono text-xs text-neutral-900 dark:border-[#2E322E] dark:bg-[#161816] dark:text-neutral-100"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="upload-mirror-streamtape"
+                  className="block text-[11px] text-neutral-700 dark:text-neutral-300"
+                >
+                  Streamtape (URL / id)
+                </label>
+                <input
+                  id="upload-mirror-streamtape"
+                  type="text"
+                  value={streamtapeMirrorInput}
+                  onChange={(e) => setStreamtapeMirrorInput(e.target.value)}
+                  placeholder="https://streamtape.com/e/kode atau kode"
+                  className="mt-1 w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 font-mono text-xs text-neutral-900 dark:border-[#2E322E] dark:bg-[#161816] dark:text-neutral-100"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="upload-mirror-direct"
+                  className="block text-[11px] text-neutral-700 dark:text-neutral-300"
+                >
+                  Cermin Langsung MP4 / CDN (Cloudflare R2, GCS, S3)
+                </label>
+                <input
+                  id="upload-mirror-direct"
+                  type="text"
+                  value={directMirrorInput}
+                  onChange={(e) => setDirectMirrorInput(e.target.value)}
+                  placeholder="https://cdn.example.org/arsip/rekaman.mp4"
+                  className="mt-1 w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 font-mono text-xs text-neutral-900 dark:border-[#2E322E] dark:bg-[#161816] dark:text-neutral-100"
+                />
+              </div>
+            </div>
+          </div>
 
           {error && <p className="text-xs font-medium text-red-700 dark:text-red-400">{error}</p>}
 

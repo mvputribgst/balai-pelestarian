@@ -4,6 +4,11 @@ import {
   getArchivalFrameObjectPosition,
   getMostPopularPreviewSegment,
 } from '../lib/videoPreview';
+import {
+  isScaledArchivalReel,
+  mapArchiveSecToMediaSec,
+  mapMediaSecToArchiveSec,
+} from '../lib/videoPlayback';
 import type { TimestampChapter, VideoOrientation } from '../types/archive';
 
 interface ArchiveThumbnailProps {
@@ -110,22 +115,37 @@ export const ArchiveThumbnail: React.FC<ArchiveThumbnailProps> = ({
     if (!vid || !videoUrl || videoPreviewFailed) return;
 
     if (!isPreviewing) {
-      vid.pause();
+      try {
+        vid.pause();
+      } catch {
+        // Ignore pause errors in JSDOM
+      }
       return;
     }
 
     const seekAndPlay = () => {
+      const mediaDuration =
+        Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : durationSec;
+      const targetMediaStart = mapArchiveSecToMediaSec(
+        popularSegment.startSec,
+        durationSec,
+        mediaDuration
+      );
       try {
-        vid.currentTime = Math.min(
-          Math.max(0, (vid.duration || durationSec) - 1),
-          popularSegment.startSec
-        );
+        vid.currentTime = Math.min(Math.max(0, mediaDuration - 0.5), targetMediaStart);
       } catch {
         // Ignore seek error before ready
       }
-      vid.play().catch(() => {
-        // Autoplay may be suppressed in headless/restricted environments
-      });
+      try {
+        const playResult = vid.play();
+        if (playResult && typeof playResult.catch === 'function') {
+          playResult.catch(() => {
+            // Autoplay may be suppressed in headless/restricted environments
+          });
+        }
+      } catch {
+        // Ignore play errors in JSDOM
+      }
     };
 
     if (vid.readyState >= 1) {
@@ -136,7 +156,11 @@ export const ArchiveThumbnail: React.FC<ArchiveThumbnailProps> = ({
 
     return () => {
       vid.removeEventListener('loadedmetadata', seekAndPlay);
-      vid.pause();
+      try {
+        vid.pause();
+      } catch {
+        // Ignore pause errors in JSDOM
+      }
     };
   }, [isPreviewing, videoUrl, videoPreviewFailed, popularSegment.startSec, durationSec]);
 
@@ -182,10 +206,30 @@ export const ArchiveThumbnail: React.FC<ArchiveThumbnailProps> = ({
           preload="metadata"
           onError={() => setVideoPreviewFailed(true)}
           onTimeUpdate={(e) => {
-            const t = e.currentTarget.currentTime;
-            setPreviewSec(t);
-            if (t >= popularSegment.endSec) {
-              e.currentTarget.currentTime = popularSegment.startSec;
+            const vid = e.currentTarget;
+            const mediaDuration =
+              Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : null;
+            const t = vid.currentTime;
+            if (mediaDuration && isScaledArchivalReel(durationSec, mediaDuration)) {
+              const mediaStart = mapArchiveSecToMediaSec(
+                popularSegment.startSec,
+                durationSec,
+                mediaDuration
+              );
+              const mediaEnd = Math.min(mediaDuration - 0.1, mediaStart + 6.5);
+              const span = Math.max(0.5, mediaEnd - mediaStart);
+              const ratioInLoop = Math.max(0, Math.min(1, (t - mediaStart) / span));
+              const archiveSpan = Math.max(1, popularSegment.endSec - popularSegment.startSec);
+              setPreviewSec(popularSegment.startSec + ratioInLoop * archiveSpan);
+              if (t >= mediaEnd) {
+                vid.currentTime = mediaStart;
+              }
+            } else {
+              const mappedArchiveSec = mapMediaSecToArchiveSec(t, mediaDuration, durationSec);
+              setPreviewSec(mappedArchiveSec);
+              if (t >= popularSegment.endSec) {
+                vid.currentTime = popularSegment.startSec;
+              }
             }
           }}
           className={`h-full w-full ${isPortrait ? 'object-contain bg-black' : 'object-cover'}`}

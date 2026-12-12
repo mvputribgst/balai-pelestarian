@@ -21,6 +21,7 @@ import type {
   FaceModelState,
   FaceTrainingEvent,
   PersonProfile,
+  ProviderIntegrationsStatus,
   TimestampChapter,
   TimestampTemplate,
   UserInteractionState,
@@ -46,6 +47,7 @@ import { VideoPlayer, type CapturedVideoFrame, type FaceBoxDraft } from './Video
 import { ArchiveThumbnail } from './ArchiveThumbnail';
 import { VideoStoryboardStrip } from './VideoStoryboardStrip';
 import { VideoFramePicker } from './VideoFramePicker';
+import { VideoSourceManager } from './VideoSourceManager';
 
 interface VideoDetailViewProps {
   video: VideoItem;
@@ -71,6 +73,7 @@ interface VideoDetailViewProps {
   userRole?: UserRole;
   onOpenRoleAccess?: (focusRole?: UserRole) => void;
   userPreferences?: UserPlaybackPreferences;
+  providerStatus?: ProviderIntegrationsStatus;
   onOpenPlaybackSettings?: () => void;
 }
 
@@ -94,12 +97,16 @@ export const VideoDetailView: React.FC<VideoDetailViewProps> = ({
   userRole = 'viewer',
   onOpenRoleAccess,
   userPreferences,
+  providerStatus,
   onOpenPlaybackSettings,
 }) => {
   const canEditMetadata = hasPermission(userRole, 'edit_metadata_tags');
   const canEditTimestamps = hasPermission(userRole, 'edit_timestamps');
   const canLabelFaces = hasPermission(userRole, 'label_and_detect_faces');
+  const canManageSources = hasPermission(userRole, 'upload_video');
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
+  const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null);
+  const [showSourceManager, setShowSourceManager] = useState(false);
   const [selectedFaceId, setSelectedFaceId] = useState<string | null>(
     video.faces.find((f) => !f.personName)?.id ?? video.faces[0]?.id ?? null
   );
@@ -660,7 +667,26 @@ export const VideoDetailView: React.FC<VideoDetailViewProps> = ({
             visionDetecting={visionDetecting}
             userPreferences={userPreferences}
             onOpenPlaybackSettings={onOpenPlaybackSettings}
+            selectedSourceId={selectedSourceId}
+            onSelectSource={setSelectedSourceId}
+            canManageSources={canManageSources}
+            showSourceManager={showSourceManager}
+            onToggleSourceManager={
+              canManageSources ? () => setShowSourceManager((prev) => !prev) : undefined
+            }
           />
+
+          {/* Hybrid Playback Source Manager (Contributor / Admin) */}
+          {showSourceManager && canManageSources && (
+            <VideoSourceManager
+              video={video}
+              providerStatus={providerStatus}
+              activeSourceId={selectedSourceId}
+              onSelectSource={setSelectedSourceId}
+              onVideoUpdated={(updated) => onVideoUpdated(updated)}
+              onClose={() => setShowSourceManager(false)}
+            />
+          )}
 
           {/* Automatic 8-Frame Balanced Storyboard Strip directly below video */}
           <VideoStoryboardStrip

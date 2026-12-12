@@ -880,11 +880,19 @@ describe('Balai Pelestarian Backend API & Stability Integration Tests', () => {
     expect(reportRes.body.report.timestampSec).toBe(240);
     expect(reportRes.body.video.reports).toHaveLength(1);
 
-    // 6. Safe archival download sets attachment header & nosniff
-    const dlRes = await request(app).get('/api/videos/vid-gamelan-1984/download').expect(200);
-    expect(dlRes.headers['content-disposition']).toMatch(/^attachment; filename=".*\.json"$/);
-    expect(dlRes.headers['x-content-type-options']).toBe('nosniff');
-    const pkg = JSON.parse(dlRes.text);
+    // 6. Safe archival download streams real MP4 by default and JSON manifest when ?format=metadata
+    const dlMp4 = await request(app).get('/api/videos/vid-gamelan-1984/download').expect(200);
+    expect(dlMp4.headers['content-type']).toMatch(/^video\/mp4/);
+    expect(dlMp4.headers['content-disposition']).toMatch(/^attachment; filename=".*\.mp4"$/);
+    expect(dlMp4.headers['x-content-type-options']).toBe('nosniff');
+    expect(Buffer.isBuffer(dlMp4.body) ? dlMp4.body.length : 0).toBeGreaterThan(1024);
+
+    const dlMeta = await request(app)
+      .get('/api/videos/vid-gamelan-1984/download?format=metadata')
+      .expect(200);
+    expect(dlMeta.headers['content-disposition']).toMatch(/^attachment; filename=".*\.json"$/);
+    expect(dlMeta.headers['x-content-type-options']).toBe('nosniff');
+    const pkg = JSON.parse(dlMeta.text);
     expect(pkg.accessionCode).toBe('BP.1984.014');
     expect(pkg.videoFrameTimeSec).toBe(345);
 
@@ -898,8 +906,446 @@ describe('Balai Pelestarian Backend API & Stability Integration Tests', () => {
     expect(persisted.customThumbnailUrl).toBe(safeJpeg);
     expect(persisted.reports).toHaveLength(1);
   });
+
+  it('streams playable MP4 videos with HTTP 206 Partial Content and validates authenticated media uploads', async () => {
+    // 1. Seeded archival MP4 streams via default public/media directory with 206 Range support
+    const { app } = createArchiveApp({ storePath });
+    const fullHead = await request(app).head('/api/media/vid-gamelan-1984.mp4').expect(200);
+    expect(fullHead.headers['accept-ranges']).toBe('bytes');
+    expect(fullHead.headers['content-type']).toMatch(/^video\/mp4/);
+    const totalLength = Number(fullHead.headers['content-length']);
+    expect(totalLength).toBeGreaterThan(10000);
+
+    const partial = await request(app)
+      .get('/api/media/vid-gamelan-1984.mp4')
+      .set('Range', 'bytes=0-1023')
+      .expect(206);
+    expect(partial.headers['content-range']).toBe(`bytes 0-1023/${totalLength}`);
+    expect(partial.headers['accept-ranges']).toBe('bytes');
+    expect(partial.headers['x-content-type-options']).toBe('nosniff');
+    expect(Buffer.isBuffer(partial.body) ? partial.body.length : 0).toBe(1024);
+
+    // Out-of-bounds range -> 416
+    await request(app)
+      .get('/api/media/vid-gamelan-1984.mp4')
+      .set('Range', `bytes=${totalLength + 500}-${totalLength + 999}`)
+      .expect(416);
+
+    // Invalid filename -> 400
+    await request(app).get('/api/media/evil.svg').expect(400);
+
+    // 2. Authenticated media upload in isolated temporary mediaDir
+    const mediaDir = path.join(tmpDir, 'media');
+    const isolated = createArchiveApp({ storePath, mediaDir });
+    const contribToken = await registerContributorToken(
+      isolated.app,
+      'unggah.media',
+      'SandiMedia2026!'
+    );
+
+    // Minimal valid ISO BMFF ftyp MP4 header buffer
+    const validMp4Header = Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x18]),
+      Buffer.from('ftypisom', 'ascii'),
+      Buffer.alloc(128, 0x00),
+    ]);
+
+    // Guest viewer is rejected (403)
+    await request(isolated.app)
+      .post('/api/media/upload')
+      .set('Content-Type', 'video/mp4')
+      .send(validMp4Header)
+      .expect(403);
+
+    // Non-video payload is rejected (400)
+    await request(isolated.app)
+      .post('/api/media/upload')
+      .set('Authorization', `Bearer ${contribToken}`)
+      .set('Content-Type', 'video/mp4')
+      .send(Buffer.from('<html><script>alert(1)</script></html>', 'utf-8'))
+      .expect(400);
+
+    // Valid MP4 upload succeeds and is immediately streamable with HTTP 206
+    const uploaded = await request(isolated.app)
+      .post('/api/media/upload')
+      .set('Authorization', `Bearer ${contribToken}`)
+      .set('Content-Type', 'video/mp4')
+      .set('X-File-Name', 'tari_uji_2026.mp4')
+      .send(validMp4Header)
+      .expect(201);
+
+    expect(uploaded.body.videoUrl).toMatch(/^\/api\/media\/upload-.*\.mp4$/);
+    expect(uploaded.body.sizeBytes).toBe(validMp4Header.length);
+
+    const streamed = await request(isolated.app)
+      .get(uploaded.body.videoUrl)
+      .set('Range', 'bytes=0-15')
+      .expect(206);
+    expect(Buffer.isBuffer(streamed.body) ? streamed.body.length : 0).toBe(16);
+  });
+
+  it('supports hybrid playback sources (DoodStream, Filemoon, Vidara, Streamtape, Direct CDN), RBAC, allowlists, persistence across restarts, and server-side API push', async () => {
+    // 1. Without API keys configured, providerStatus reports false (never leaks secrets) and push returns 503
+    const { app } = createArchiveApp({ storePath });
+    const contribToken = await registerContributorToken(app, 'hybrid.kurator', 'SandiHybrid2026!');
+
+    const statusRes = await request(app).get('/api/providers/status').expect(200);
+    expect(statusRes.headers['cache-control']).toBe('no-store');
+    expect(statusRes.body.providerStatus).toEqual({
+      doodstreamConfigured: false,
+      filemoonConfigured: false,
+      vidaraConfigured: false,
+      streamtapeConfigured: false,
+    });
+
+    const boot = await request(app).get('/api/bootstrap').expect(200);
+    expect(boot.headers['cache-control']).toBe('no-store');
+    expect(boot.body.providerStatus).toEqual({
+      doodstreamConfigured: false,
+      filemoonConfigured: false,
+      vidaraConfigured: false,
+      streamtapeConfigured: false,
+    });
+
+    // Guest viewer is blocked from managing sources (403)
+    await request(app)
+      .post('/api/videos/vid-gamelan-1984/sources')
+      .send({ provider: 'filemoon', input: 'tnklyibwwpsh' })
+      .expect(403);
+    await request(app)
+      .post('/api/videos/vid-gamelan-1984/sources/push')
+      .send({ provider: 'vidara' })
+      .expect(403);
+
+    // Push returns 503 when credentials are unset for any supported external host
+    for (const host of ['doodstream', 'filemoon', 'vidara', 'streamtape'] as const) {
+      await request(app)
+        .post('/api/videos/vid-gamelan-1984/sources/push')
+        .set('Authorization', `Bearer ${contribToken}`)
+        .send({ provider: host })
+        .expect(503);
+    }
+
+    // Reject disallowed embed hosts and private SSRF direct URLs (400)
+    await request(app)
+      .post('/api/videos/vid-gamelan-1984/sources')
+      .set('Authorization', `Bearer ${contribToken}`)
+      .send({ provider: 'filemoon', input: 'https://evil.example/e/tnklyibwwpsh' })
+      .expect(400);
+    await request(app)
+      .post('/api/videos/vid-gamelan-1984/sources')
+      .set('Authorization', `Bearer ${contribToken}`)
+      .send({ provider: 'vidara', input: 'https://vidara.to/api' })
+      .expect(400);
+    await request(app)
+      .post('/api/videos/vid-gamelan-1984/sources')
+      .set('Authorization', `Bearer ${contribToken}`)
+      .send({ provider: 'streamtape', input: 'https://evil.example/e/l4K3pBlRKAC7g2M' })
+      .expect(400);
+    await request(app)
+      .post('/api/videos/vid-gamelan-1984/sources')
+      .set('Authorization', `Bearer ${contribToken}`)
+      .send({ provider: 'direct', input: 'https://127.0.0.1/internal.mp4' })
+      .expect(400);
+
+    // Contributor adds Filemoon, DoodStream, Vidara, and Streamtape mirrors manually
+    const addFilemoon = await request(app)
+      .post('/api/videos/vid-gamelan-1984/sources')
+      .set('Authorization', `Bearer ${contribToken}`)
+      .send({
+        provider: 'filemoon',
+        input: 'https://filemoon.sx/d/tnklyibwwpsh',
+        label: 'Filemoon Cadangan',
+        qualityLabel: 'HD',
+      })
+      .expect(201);
+    expect(addFilemoon.body.source.url).toBe('https://filemoon.sx/e/tnklyibwwpsh');
+    expect(addFilemoon.body.source.fileCode).toBe('tnklyibwwpsh');
+    expect(addFilemoon.body.source.playbackType).toBe('iframe');
+
+    const addDood = await request(app)
+      .post('/api/videos/vid-gamelan-1984/sources')
+      .set('Authorization', `Bearer ${contribToken}`)
+      .send({
+        provider: 'doodstream',
+        input: 'doodcode7788',
+      })
+      .expect(201);
+    expect(addDood.body.source.url).toBe('https://doodstream.com/e/doodcode7788');
+    expect(addDood.body.source.fileCode).toBe('doodcode7788');
+
+    const addVidara = await request(app)
+      .post('/api/videos/vid-gamelan-1984/sources')
+      .set('Authorization', `Bearer ${contribToken}`)
+      .send({
+        provider: 'vidara',
+        input: 'https://vidara.so/v/VidaraCode01',
+        label: 'Vidara HD',
+      })
+      .expect(201);
+    expect(addVidara.body.source.url).toBe('https://vidara.so/e/VidaraCode01');
+    expect(addVidara.body.source.fileCode).toBe('VidaraCode01');
+
+    const addStreamtape = await request(app)
+      .post('/api/videos/vid-gamelan-1984/sources')
+      .set('Authorization', `Bearer ${contribToken}`)
+      .send({
+        provider: 'streamtape',
+        input: 'https://streamtape.com/v/TapeId9988AA/gamelan.mp4',
+        label: 'Streamtape 720p',
+      })
+      .expect(201);
+    expect(addStreamtape.body.source.url).toBe('https://streamtape.com/e/TapeId9988AA');
+    expect(addStreamtape.body.source.fileCode).toBe('TapeId9988AA');
+
+    // Delete DoodStream manual mirror
+    const delRes = await request(app)
+      .delete(`/api/videos/vid-gamelan-1984/sources/${addDood.body.source.id}`)
+      .set('Authorization', `Bearer ${contribToken}`)
+      .expect(200);
+    expect(
+      delRes.body.video.sources.some((s: { id: string }) => s.id === addDood.body.source.id)
+    ).toBe(false);
+    expect(
+      delRes.body.video.sources.some((s: { id: string }) => s.id === addFilemoon.body.source.id)
+    ).toBe(true);
+
+    // 2. Server-side 2-step push to DoodStream, Filemoon, Vidara, and Streamtape APIs
+    const calls: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push(url);
+
+      if (url.startsWith('https://doodapi.com/api/upload/server')) {
+        return new Response(
+          JSON.stringify({ status: 200, msg: 'OK', result: 'https://upload-node.doodcdn.io/upload/01' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.startsWith('https://upload-node.doodcdn.io/upload/01')) {
+        return new Response(
+          JSON.stringify({
+            status: 200,
+            msg: 'OK',
+            result: [{ filecode: 'pushedDood99', protected_embed: 'https://doodstream.com/e/pushedDood99' }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.startsWith('https://api.byse.sx/upload/server')) {
+        return new Response(
+          JSON.stringify({ status: 200, msg: 'OK', result: 'https://s22.filemooncdn.net/upload/01' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.startsWith('https://s22.filemooncdn.net/upload/01')) {
+        return new Response(
+          JSON.stringify({
+            status: 200,
+            msg: 'OK',
+            files: [{ filecode: 'pushedMoon88', filename: 'vid-gamelan-1984.mp4', status: 'OK' }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.startsWith('https://api.vidara.so/v1/upload/server')) {
+        return new Response(
+          JSON.stringify({
+            status: 200,
+            msg: 'OK',
+            result: { upload_server: 'https://s1.vidara.so/api/upload' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.startsWith('https://s1.vidara.so/api/upload')) {
+        return new Response(
+          JSON.stringify({
+            url: 'https://vidara.so/v/pushedVidara77',
+            title: 'vid-gamelan-1984.mp4',
+            video_id: 2494951,
+            filecode: 'pushedVidara77',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.startsWith('https://api.streamtape.com/file/ul')) {
+        return new Response(
+          JSON.stringify({
+            status: 200,
+            msg: 'OK',
+            result: {
+              url: 'https://3652634755.tapecontent.net/xfsproupload/tok123',
+              valid_until: '2026-12-31 23:59:59',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.startsWith('https://3652634755.tapecontent.net/xfsproupload/tok123')) {
+        return new Response(
+          JSON.stringify({
+            status: 200,
+            msg: 'OK',
+            result: {
+              id: 'pushedTape66',
+              url: 'https://streamtape.com/v/pushedTape66/vid-gamelan-1984.mp4',
+              name: 'vid-gamelan-1984.mp4',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const configuredApp = createArchiveApp({
+      storePath,
+      doodstreamApiKey: 'test-dood-secret-key',
+      filemoonApiKey: 'test-moon-secret-key',
+      vidaraApiKey: 'test-vidara-secret-key',
+      streamtapeApiLogin: 'test-tape-login',
+      streamtapeApiKey: 'test-tape-secret-key',
+      externalFetch: mockFetch,
+    });
+
+    const loginRes = await request(configuredApp.app)
+      .post('/api/auth/login')
+      .send({ username: 'hybrid.kurator', password: 'SandiHybrid2026!' })
+      .expect(200);
+    const token2 = loginRes.body.token as string;
+
+    const statusConfigured = await request(configuredApp.app)
+      .get('/api/providers/status')
+      .expect(200);
+    expect(statusConfigured.body.providerStatus).toEqual({
+      doodstreamConfigured: true,
+      filemoonConfigured: true,
+      vidaraConfigured: true,
+      streamtapeConfigured: true,
+    });
+    expect(JSON.stringify(statusConfigured.body)).not.toContain('test-dood-secret-key');
+    expect(JSON.stringify(statusConfigured.body)).not.toContain('test-moon-secret-key');
+    expect(JSON.stringify(statusConfigured.body)).not.toContain('test-vidara-secret-key');
+    expect(JSON.stringify(statusConfigured.body)).not.toContain('test-tape-login');
+    expect(JSON.stringify(statusConfigured.body)).not.toContain('test-tape-secret-key');
+
+    const pushDood = await request(configuredApp.app)
+      .post('/api/videos/vid-gamelan-1984/sources/push')
+      .set('Authorization', `Bearer ${token2}`)
+      .send({ provider: 'doodstream' })
+      .expect(201);
+    expect(pushDood.body.source.url).toBe('https://doodstream.com/e/pushedDood99');
+    expect(pushDood.body.source.fileCode).toBe('pushedDood99');
+
+    const pushMoon = await request(configuredApp.app)
+      .post('/api/videos/vid-gamelan-1984/sources/push')
+      .set('Authorization', `Bearer ${token2}`)
+      .send({ provider: 'filemoon' })
+      .expect(201);
+    expect(pushMoon.body.source.url).toBe('https://filemoon.sx/e/pushedMoon88');
+    expect(pushMoon.body.source.fileCode).toBe('pushedMoon88');
+
+    const pushVidara = await request(configuredApp.app)
+      .post('/api/videos/vid-gamelan-1984/sources/push')
+      .set('Authorization', `Bearer ${token2}`)
+      .send({ provider: 'vidara' })
+      .expect(201);
+    expect(pushVidara.body.source.url).toBe('https://vidara.to/e/pushedVidara77');
+    expect(pushVidara.body.source.fileCode).toBe('pushedVidara77');
+
+    const pushStreamtape = await request(configuredApp.app)
+      .post('/api/videos/vid-gamelan-1984/sources/push')
+      .set('Authorization', `Bearer ${token2}`)
+      .send({ provider: 'streamtape' })
+      .expect(201);
+    expect(pushStreamtape.body.source.url).toBe('https://streamtape.com/e/pushedTape66');
+    expect(pushStreamtape.body.source.fileCode).toBe('pushedTape66');
+
+    // Re-pushing the same Streamtape video deduplicates instead of creating duplicate buttons
+    const pushStreamtapeAgain = await request(configuredApp.app)
+      .post('/api/videos/vid-gamelan-1984/sources/push')
+      .set('Authorization', `Bearer ${token2}`)
+      .send({ provider: 'streamtape' })
+      .expect(201);
+    const matchingTapeEntries = pushStreamtapeAgain.body.video.sources.filter(
+      (s: { provider: string; fileCode?: string }) =>
+        s.provider === 'streamtape' && s.fileCode === 'pushedTape66'
+    );
+    expect(matchingTapeEntries).toHaveLength(1);
+
+    expect(calls.some((u) => u.startsWith('https://doodapi.com/api/upload/server'))).toBe(true);
+    expect(calls.some((u) => u.startsWith('https://api.byse.sx/upload/server'))).toBe(true);
+    expect(calls.some((u) => u.startsWith('https://api.vidara.so/v1/upload/server'))).toBe(true);
+    expect(calls.some((u) => u.startsWith('https://api.streamtape.com/file/ul'))).toBe(true);
+
+    // 3. Full persistence verification across server restart (both /api/bootstrap and /api/videos/:id/sources)
+    const restartedApp = createArchiveApp({ storePath });
+    const sourcesAfterRestart = await request(restartedApp.app)
+      .get('/api/videos/vid-gamelan-1984/sources')
+      .expect(200);
+    expect(sourcesAfterRestart.headers['cache-control']).toBe('no-store');
+    const persistedUrls = sourcesAfterRestart.body.sources.map((s: { url: string }) => s.url);
+    expect(persistedUrls).toContain('https://filemoon.sx/e/tnklyibwwpsh');
+    expect(persistedUrls).toContain('https://vidara.so/e/VidaraCode01');
+    expect(persistedUrls).toContain('https://streamtape.com/e/TapeId9988AA');
+    expect(persistedUrls).toContain('https://doodstream.com/e/pushedDood99');
+    expect(persistedUrls).toContain('https://filemoon.sx/e/pushedMoon88');
+    expect(persistedUrls).toContain('https://vidara.to/e/pushedVidara77');
+    expect(persistedUrls).toContain('https://streamtape.com/e/pushedTape66');
+    expect(persistedUrls).not.toContain('https://doodstream.com/e/doodcode7788');
+
+    const bootAfterRestart = await request(restartedApp.app).get('/api/bootstrap').expect(200);
+    const restartedVideo = bootAfterRestart.body.videos.find(
+      (v: { id: string }) => v.id === 'vid-gamelan-1984'
+    );
+    expect(restartedVideo.sources.map((s: { url: string }) => s.url)).toEqual(persistedUrls);
+
+    // 4. Rejects partial Streamtape credentials (login without key -> 503) & SSRF private upload server URL (502)
+    const partialTapeApp = createArchiveApp({
+      storePath,
+      streamtapeApiLogin: 'only-login',
+      streamtapeApiKey: '',
+    });
+    const loginPartial = await request(partialTapeApp.app)
+      .post('/api/auth/login')
+      .send({ username: 'hybrid.kurator', password: 'SandiHybrid2026!' })
+      .expect(200);
+    await request(partialTapeApp.app)
+      .post('/api/videos/vid-gamelan-1984/sources/push')
+      .set('Authorization', `Bearer ${loginPartial.body.token}`)
+      .send({ provider: 'streamtape' })
+      .expect(503);
+
+    const ssrfApp = createArchiveApp({
+      storePath,
+      filemoonApiKey: 'test-moon-secret-key',
+      vidaraApiKey: 'test-vidara-secret-key',
+      streamtapeApiLogin: 'test-tape-login',
+      streamtapeApiKey: 'test-tape-secret-key',
+      externalFetch: async () =>
+        new Response(
+          JSON.stringify({
+            status: 200,
+            msg: 'OK',
+            result: { upload_server: 'https://169.254.169.254/latest', url: 'https://127.0.0.1/ul' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        ),
+    });
+    const loginRes3 = await request(ssrfApp.app)
+      .post('/api/auth/login')
+      .send({ username: 'hybrid.kurator', password: 'SandiHybrid2026!' })
+      .expect(200);
+    await request(ssrfApp.app)
+      .post('/api/videos/vid-gamelan-1984/sources/push')
+      .set('Authorization', `Bearer ${loginRes3.body.token}`)
+      .send({ provider: 'vidara' })
+      .expect(502);
+    await request(ssrfApp.app)
+      .post('/api/videos/vid-gamelan-1984/sources/push')
+      .set('Authorization', `Bearer ${loginRes3.body.token}`)
+      .send({ provider: 'streamtape' })
+      .expect(502);
+  });
 });
-
-
-
-

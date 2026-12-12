@@ -292,6 +292,35 @@ export interface VideoIssueReport {
   status: 'tercatat' | 'ditinjau';
 }
 
+export type VideoSourceProvider =
+  | 'local'
+  | 'direct'
+  | 'doodstream'
+  | 'filemoon'
+  | 'vidara'
+  | 'streamtape';
+
+export type VideoSourcePlaybackType = 'native' | 'iframe';
+
+export interface VideoSourceMirror {
+  id: string;
+  provider: VideoSourceProvider;
+  label: string;
+  playbackType: VideoSourcePlaybackType;
+  url: string;
+  fileCode?: string;
+  qualityLabel?: string;
+  addedBy?: string;
+  addedAt: string;
+}
+
+export interface ProviderIntegrationsStatus {
+  doodstreamConfigured: boolean;
+  filemoonConfigured: boolean;
+  vidaraConfigured: boolean;
+  streamtapeConfigured: boolean;
+}
+
 export interface VideoItem {
   id: string;
   externalId?: string;
@@ -312,6 +341,8 @@ export interface VideoItem {
   reports?: VideoIssueReport[];
   /** Optional real playable video URL (uploaded or local blob) */
   videoUrl?: string;
+  /** Hybrid multi-source playback mirrors (direct MP4/R2/CDN, DoodStream, Filemoon) */
+  sources?: VideoSourceMirror[];
   /** Video frame orientation for vertical/horizontal playback & smart mobile fullscreen */
   orientation?: VideoOrientation;
   /** Optional width/height ratio (e.g. 16/9 = 1.778, 9/16 = 0.5625) */
@@ -421,11 +452,23 @@ export interface PublicContributorAccount {
   createdAt: string;
 }
 
+export interface StoredSessionRecord {
+  tokenHash: string;
+  userId: string;
+  username: string;
+  name: string;
+  role: UserRole;
+  expiresAt: string;
+  createdAt: string;
+}
+
 export interface ArchiveAuthStore {
   /** One-time claimed scrypt hash when ADMIN_PASSCODE env var is not configured */
   adminCredentialHash?: string;
   adminClaimedAt?: string;
   contributors: StoredUserAccount[];
+  /** Hashed persistent sessions used when running in isolated file-store mode (never sent to clients) */
+  sessions?: StoredSessionRecord[];
 }
 
 export interface AuthStatusResponse {

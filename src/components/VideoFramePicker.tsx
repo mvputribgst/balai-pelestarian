@@ -133,7 +133,7 @@ export const VideoFramePicker: React.FC<VideoFramePickerProps> = ({
     let cancelled = false;
     setExtracting(true);
     const timer = window.setTimeout(async () => {
-      const url = await extractVideoFrameDataUrl(videoUrl, frameTimeSec, 640);
+      const url = await extractVideoFrameDataUrl(videoUrl, frameTimeSec, 640, safeDuration);
       if (!cancelled) {
         if (url) setExtractedFrameUrl(url);
         setExtracting(false);
@@ -144,7 +144,7 @@ export const VideoFramePicker: React.FC<VideoFramePickerProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [videoUrl, frameTimeSec]);
+  }, [videoUrl, frameTimeSec, safeDuration]);
 
   const applyFrameTime = (nextSec: number) => {
     const clamped = clampFrameTimeSec(nextSec, safeDuration);

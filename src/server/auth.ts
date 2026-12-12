@@ -145,6 +145,54 @@ export function verifySessionToken(
   }
 }
 
+export const SESSION_COOKIE_NAME = 'bp_session';
+export const PERSISTENT_SESSION_TTL_SEC = 7 * 24 * 60 * 60; // 7 days
+
+export function generateOpaqueSessionToken(): string {
+  return crypto.randomBytes(32).toString('base64url');
+}
+
+export function hashSessionToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+export function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
+  const cookies: Record<string, string> = {};
+  if (!cookieHeader || typeof cookieHeader !== 'string') return cookies;
+  const pairs = cookieHeader.split(';');
+  for (const pair of pairs) {
+    const eqIdx = pair.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = pair.slice(0, eqIdx).trim();
+    const val = pair.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      cookies[key] = decodeURIComponent(val);
+    } catch {
+      cookies[key] = val;
+    }
+  }
+  return cookies;
+}
+
+export function extractSessionCookie(cookieHeader: string | undefined): string | null {
+  const cookies = parseCookieHeader(cookieHeader);
+  const raw = cookies[SESSION_COOKIE_NAME];
+  if (!raw || raw.length < 16 || raw.length > 512) return null;
+  return raw;
+}
+
+export function buildSessionCookieHeader(
+  rawToken: string,
+  maxAgeSec = PERSISTENT_SESSION_TTL_SEC
+): string {
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSec}`;
+}
+
+export function buildClearSessionCookieHeader(): string {
+  return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`;
+}
+
 export function extractBearerToken(authHeader: string | undefined): string | null {
   if (!authHeader || typeof authHeader !== 'string') return null;
   const match = authHeader.match(/^Bearer\s+([^\s]+)$/i);
